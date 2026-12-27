@@ -156,13 +156,69 @@ function buildTransactionalHeaders(recipientEmail, referenceId) {
         Organization: emailConfig.organizationHeader,
         "X-Auto-Response-Suppress": "All",
         "X-Entity-Ref-ID": referenceId,
-        "X-Priority": "3",
         Precedence: "auto",
         "Auto-Submitted": "auto-generated",
         "Message-ID": buildMessageId(recipientEmail)
     };
 
     return headers;
+}
+
+/**
+ * Fix common Vercel misconfigurations at runtime so SPF/DKIM-aligned From and https links
+ * are used even when RESEND_FROM_EMAIL still points at support@ or RESEND_SITE_URL uses http://.
+ */
+function applyProductionMailEnvFixes() {
+    const fixes = [];
+    const rawFrom = cleanEnvValue(process.env.RESEND_FROM_EMAIL);
+    const normalizedFrom = normalizeFromAddress(rawFrom);
+    if (rawFrom && rawFrom !== normalizedFrom) {
+        process.env.RESEND_FROM_EMAIL = normalizedFrom;
+        fixes.push({
+            key: "RESEND_FROM_EMAIL",
+            was: rawFrom,
+            now: normalizedFrom
+        });
+    } else if (!rawFrom) {
+        process.env.RESEND_FROM_EMAIL = DEFAULT_FROM;
+        fixes.push({ key: "RESEND_FROM_EMAIL", was: null, now: DEFAULT_FROM });
+    } else if (rawFrom && rawFrom.indexOf("<") === -1) {
+        process.env.RESEND_FROM_EMAIL = normalizedFrom;
+        fixes.push({ key: "RESEND_FROM_EMAIL", was: rawFrom, now: normalizedFrom });
+    }
+
+    const rawSite = cleanEnvValue(process.env.RESEND_SITE_URL);
+    if (rawSite) {
+        const fixedSite = normalizeSiteUrl(rawSite);
+        const rawTrim = rawSite.replace(/\/$/, "");
+        if (fixedSite && fixedSite !== rawTrim) {
+            process.env.RESEND_SITE_URL = fixedSite;
+            fixes.push({ key: "RESEND_SITE_URL", was: rawSite, now: fixedSite });
+        }
+    } else {
+        process.env.RESEND_SITE_URL = DEFAULT_SITE_URL.replace(/\/$/, "");
+        fixes.push({ key: "RESEND_SITE_URL", was: null, now: process.env.RESEND_SITE_URL });
+    }
+
+    if (!cleanEnvValue(process.env.RESEND_REPLY_TO)) {
+        process.env.RESEND_REPLY_TO = DEFAULT_SUPPORT_EMAIL;
+        fixes.push({ key: "RESEND_REPLY_TO", was: null, now: DEFAULT_SUPPORT_EMAIL });
+    }
+
+    return fixes;
+}
+
+function getRecommendedVercelEnv() {
+    return {
+        RESEND_FROM_EMAIL: DEFAULT_FROM,
+        RESEND_REPLY_TO: emailConfig.replyToEmail,
+        RESEND_SITE_URL: DEFAULT_SITE_URL.replace(/\/$/, ""),
+        RESEND_PHYSICAL_ADDRESS: DEFAULT_PHYSICAL_ADDRESS,
+        notes: [
+            "Keep support@ as Reply-To only — never as the From address for verification mail.",
+            "Add DMARC TXT at _dmarc.globalvestbank.com if missing (see /api/verification-health dns block)."
+        ]
+    };
 }
 
 function getDnsRecommendations() {
@@ -370,6 +426,11 @@ function getAuthenticationAlignment() {
 function getDeliverabilityReport() {
     const warnings = getDeliverabilityWarnings();
     const alignment = getAuthenticationAlignment();
+    const runtimeReady =
+        effectiveFromIsProductionReady() &&
+        !isSandboxFromAddress(getFromAddress()) &&
+        getSiteUrl().indexOf("https://") === 0 &&
+        getSenderDomain(getReplyTo()) === emailConfig.fromEmail.split("@")[1];
 
     return {
         generatedAt: new Date().toISOString(),
@@ -387,7 +448,10 @@ function getDeliverabilityReport() {
                 RESEND_PHYSICAL_ADDRESS: cleanEnvValue(process.env.RESEND_PHYSICAL_ADDRESS) || null
             }
         },
-        inboxReady: warnings.length === 0,
+        inboxReady: runtimeReady && warnings.length === 0,
+        runtimeSenderReady: runtimeReady,
+        envAutoCorrected: envAutoCorrected,
+        recommendedVercelEnv: getRecommendedVercelEnv(),
         warnings: warnings,
         authenticationAlignment: alignment,
         dns: getDnsRecommendations(),
@@ -420,16 +484,20 @@ function buildVerificationEmailContent(code, recipientEmail) {
     const safeLoginUrl = escapeHtml(loginUrl);
     const referenceId = "gv-verify-" + String(recipientEmail || "").replace(/[^a-z0-9@._-]/gi, "");
 
-    const subject = "Your GlobalVest Bank sign-in code";
+    const noreply = emailConfig.fromEmail;
+    const subject = "Your verification code for GlobalVest Bank";
 
     const text =
-        BRAND_NAME + "\n\n" +
-        "You requested a sign-in code for your account.\n\n" +
-        "Your code: " + code + "\n\n" +
-        "This code expires in 10 minutes and works once.\n\n" +
-        "Continue at: " + loginUrl + "\n\n" +
+        BRAND_NAME + " — account security\n\n" +
+        "Use this verification code to finish signing in or creating your account:\n\n" +
+        code + "\n\n" +
+        "This code expires in 10 minutes and can only be used once.\n\n" +
+        "Open GlobalVest Bank: " + loginUrl + "\n\n" +
         "Sent to: " + recipientEmail + "\n" +
-        "If you did not request this, ignore this email.\n\n" +
+        "If you did not request this, you can ignore this email.\n\n" +
+        "Tip: If this message is in Junk/Spam, mark it as Not junk and add " +
+        noreply +
+        " to your contacts so future codes arrive in your inbox.\n\n" +
         "Support: " + supportEmail + "\n" +
         "Website: " + siteUrl + "\n\n" +
         physicalAddress + "\n\n" +
@@ -457,13 +525,13 @@ function buildVerificationEmailContent(code, recipientEmail) {
         '<p style="margin:0 0 4px;font-size:12px;line-height:1.4;color:#6b7280;letter-spacing:0.06em;text-transform:uppercase;">' +
         escapeHtml(BRAND_NAME) +
         "</p>" +
-        '<h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;font-weight:600;color:#111827;">Your sign-in code</h1>' +
+        '<h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;font-weight:600;color:#111827;">Verify your email</h1>' +
         "</header>" +
         "<main>" +
         '<p style="margin:0 0 20px;font-size:15px;line-height:1.6;color:#374151;">' +
-        "Enter this code on the sign-in page to verify your email address." +
+        "Enter this one-time code on the GlobalVest Bank sign-in page." +
         "</p>" +
-        '<p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#6b7280;">One-time code</p>' +
+        '<p style="margin:0 0 8px;font-size:13px;line-height:1.5;color:#6b7280;">Verification code</p>' +
         '<p style="margin:0 0 24px;padding:16px 20px;background-color:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;text-align:center;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:0.28em;font-family:Consolas,Monaco,\'Courier New\',monospace;color:#111827;">' +
         safeCode +
         "</p>" +
@@ -477,6 +545,11 @@ function buildVerificationEmailContent(code, recipientEmail) {
         "<footer>" +
         '<p style="margin:0 0 12px;font-size:13px;line-height:1.6;color:#6b7280;">' +
         "Did not request this? You can ignore this message." +
+        "</p>" +
+        '<p style="margin:0 0 12px;font-size:12px;line-height:1.6;color:#9ca3af;">' +
+        "If this landed in Junk or Spam, mark it as Not junk and add " +
+        escapeHtml(noreply) +
+        " to your contacts." +
         "</p>" +
         '<p style="margin:0 0 8px;font-size:13px;line-height:1.6;color:#6b7280;">' +
         'Support: <a href="mailto:' + safeSupport + '" style="color:#374151;text-decoration:underline;">' + safeSupport + "</a>" +
@@ -578,18 +651,23 @@ function buildTransactionalEmailContent(subject, textBody, recipientEmail, optio
     };
 }
 
+const envAutoCorrected = applyProductionMailEnvFixes();
+
 module.exports = {
     BRAND_NAME,
     DEFAULT_FROM,
     DEFAULT_SITE_URL,
     DEFAULT_SUPPORT_EMAIL,
     DEFAULT_PHYSICAL_ADDRESS,
+    envAutoCorrected,
     getSiteUrl,
     getSupportEmail,
     getPhysicalAddress,
     getFromAddress,
     getReplyTo,
     isSandboxFromAddress,
+    applyProductionMailEnvFixes,
+    getRecommendedVercelEnv,
     getDeliverabilityWarnings,
     getDnsRecommendations,
     getAuthenticationAlignment,

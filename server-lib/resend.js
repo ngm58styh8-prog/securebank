@@ -52,10 +52,12 @@ async function sendTransactionalEmail(options) {
     console.log("[resend] attempt", logMeta);
 
     const resend = getResendClient();
+    const from = getFromAddress();
+    const replyTo = getReplyTo();
     const payload = {
-        from: options.from || getFromAddress(),
+        from: from,
         to: options.to,
-        replyTo: options.replyTo || getReplyTo(),
+        replyTo: replyTo,
         subject: outbound.subject,
         text: outbound.text,
         html: outbound.html,
@@ -97,6 +99,13 @@ async function sendTransactionalEmail(options) {
 
 async function sendVerificationEmail(to, code) {
     const content = buildVerificationEmailContent(code, to);
+    const idempotencyKey =
+        "gv-verify-" +
+        String(to || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9@._-]/g, "") +
+        "-" +
+        String(code || "").slice(0, 6);
 
     return sendTransactionalEmail({
         to: to,
@@ -104,7 +113,8 @@ async function sendVerificationEmail(to, code) {
         text: content.text,
         html: content.html,
         headers: content.headers,
-        tags: content.tags
+        tags: content.tags,
+        idempotencyKey: idempotencyKey
     });
 }
 

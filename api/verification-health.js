@@ -27,6 +27,8 @@ module.exports = async function handler(req, res) {
         checks: checks,
         missing: missing,
         deliverabilityWarnings: report.warnings,
+        envAutoCorrected: report.envAutoCorrected || [],
+        recommendedVercelEnv: report.recommendedVercelEnv,
         authenticationAlignment: report.authenticationAlignment,
         dns: report.dns,
         recommendations: report.recommendations,
