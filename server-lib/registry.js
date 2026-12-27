@@ -496,6 +496,35 @@ async function unlinkAccountFromAdminRegistry(email) {
     return { email: key, unlinked: true };
 }
 
+/**
+ * Re-link every user_accounts row into admin_registry.registeredUsers (Repair registry on server).
+ */
+async function reconcileAllAccountsToAdminRegistry() {
+    const accounts = await loadAllAccounts();
+    const emails = Object.keys(accounts || {});
+    let linked = 0;
+
+    for (let i = 0; i < emails.length; i++) {
+        const email = emails[i];
+        const key = normalizeRegistryEmail(email);
+        const account = accounts[email];
+        if (!key || !account || typeof account !== "object") continue;
+        if (isProtectedAdminRegistryEmail(key)) continue;
+
+        await linkAccountToAdminRegistry(key, account, {
+            eventType: "login",
+            logSignup: false
+        });
+        linked++;
+    }
+
+    return {
+        ok: true,
+        linked: linked,
+        accountCount: emails.length
+    };
+}
+
 async function deleteAccount(email) {
     const key = normalizeRegistryEmail(email);
     if (!key || key.indexOf("@") === -1) {
@@ -1567,5 +1596,6 @@ module.exports = {
     rejectPendingDeposit,
     appendPendingTransfer,
     approvePendingTransfer,
-    rejectPendingTransfer
+    rejectPendingTransfer,
+    reconcileAllAccountsToAdminRegistry
 };

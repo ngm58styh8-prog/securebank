@@ -10,7 +10,8 @@ const {
     rejectPendingDeposit,
     appendPendingTransfer,
     approvePendingTransfer,
-    rejectPendingTransfer
+    rejectPendingTransfer,
+    reconcileAllAccountsToAdminRegistry
 } = require("../server-lib/registry");
 
 module.exports = async function handler(req, res) {
@@ -90,6 +91,20 @@ module.exports = async function handler(req, res) {
             if (body.action === "reject-transfer" && body.transferId) {
                 const result = await rejectPendingTransfer(body.transferId, body.reason);
                 res.status(200).json(result);
+                return;
+            }
+
+            if (body.action === "reconcile-registry") {
+                const result = await reconcileAllAccountsToAdminRegistry();
+                const admin = await loadAdminRegistry();
+                res.status(200).json({
+                    ok: true,
+                    linked: result.linked,
+                    accountCount: result.accountCount,
+                    registeredUsers: admin && admin.registeredUsers
+                        ? Object.keys(admin.registeredUsers).length
+                        : result.linked
+                });
                 return;
             }
 

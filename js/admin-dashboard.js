@@ -1201,15 +1201,19 @@ if (document.body.classList.contains("admin-auth-ready")) {
     window.addEventListener("globalvest-admin-registry-ready", startDashboard, { once: true });
 }
 
+function renderDashboardLocal() {
+    renderDashboard({ skipReconcile: true });
+}
+
 document.getElementById("userSearchInput").addEventListener("input", function(e) {
     userSearchQuery = e.target.value.trim();
-    renderDashboard();
+    renderDashboardLocal();
 });
 
 document.getElementById("clearUserSearchBtn").addEventListener("click", function() {
     userSearchQuery = "";
     document.getElementById("userSearchInput").value = "";
-    renderDashboard();
+    renderDashboardLocal();
 });
 
 document.getElementById("refreshUsersBtn").addEventListener("click", function() {
@@ -1222,9 +1226,12 @@ document.getElementById("refreshUsersBtn").addEventListener("click", function() 
                 (report.repaired.length ? "Fixed: " + report.repaired.join(", ") + "\n" : "") +
                 (report.merged.length ? "Merged: " + report.merged.join(", ") + "\n" : "") +
                 (report.removed.length ? "Removed invalid: " + report.removed.join(", ") : "") +
-                (syncResult && syncResult.localCount != null ? "\nAccounts linked: " + syncResult.localCount : ""));
-        } else if (syncResult && syncResult.localCount != null) {
-            let msg = "Users refreshed. " + syncResult.localCount + " account(s) linked to admin.";
+                (syncResult && (syncResult.localCount != null || syncResult.accountCount != null)
+                    ? "\nAccounts linked: " + (syncResult.localCount != null ? syncResult.localCount : syncResult.accountCount)
+                    : ""));
+        } else if (syncResult && (syncResult.localCount != null || syncResult.accountCount != null)) {
+            const n = syncResult.localCount != null ? syncResult.localCount : syncResult.accountCount;
+            let msg = "Users refreshed. " + n + " account(s) linked to admin.";
             if (syncResult.pendingDeposits != null) {
                 msg += "\nPending deposits: " + syncResult.pendingDeposits;
             }
@@ -1260,6 +1267,9 @@ if (repairUsersBtn) {
             if (syncResult && syncResult.serverCount != null) {
                 msg += "\nOn server: " + syncResult.serverCount;
             }
+            if (syncResult && syncResult.serverRepaired != null) {
+                msg += "\nServer registry relinked: " + syncResult.serverRepaired + " account(s)";
+            }
             if (report.incomplete.length) {
                 msg += "\nIncomplete: " + report.incomplete.join(", ");
             }
@@ -1287,7 +1297,9 @@ if (deleteAllUsersBtn) {
     deleteAllUsersBtn.addEventListener("click", confirmDeleteAllUsers);
 }
 
-window.addEventListener("globalvest-registry-synced", renderDashboard);
+window.addEventListener("globalvest-registry-synced", function() {
+    renderDashboard({ skipReconcile: true });
+});
 
 document.getElementById("activityFilter").addEventListener("change", renderActivityFeed);
 
@@ -1656,19 +1668,23 @@ document.getElementById("adminLogoutBtn").addEventListener("click", function() {
 
 window.addEventListener("storage", function(e) {
     if (!e.key || e.key === ACCOUNTS_KEY || e.key === ADMIN_DATA_KEY) {
+        renderDashboardLocal();
+    }
+});
+
+window.addEventListener("globalvest-accounts-changed", renderDashboardLocal);
+
+document.addEventListener("visibilitychange", function() {
+    if (!document.hidden) {
         renderDashboard();
     }
 });
 
-window.addEventListener("globalvest-accounts-changed", renderDashboard);
-
-document.addEventListener("visibilitychange", function() {
-    if (!document.hidden) renderDashboard();
+window.addEventListener("focus", function() {
+    renderDashboard();
 });
 
-window.addEventListener("focus", renderDashboard);
-
-setInterval(renderDashboard, 2000);
+setInterval(renderDashboardLocal, 15000);
 
 setInterval(function() {
     const refreshHandler = typeof refreshUnifiedRegistry === "function"

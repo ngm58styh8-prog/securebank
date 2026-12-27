@@ -17,6 +17,10 @@ let registryOriginPromise = null;
 function getRegistryApiOrigin() {
     if (resolvedRegistryApiOrigin) return resolvedRegistryApiOrigin;
     if (typeof window === "undefined") return "";
+    const meta = document.querySelector('meta[name="globalvest-registry-api"]');
+    if (meta && meta.content) {
+        return String(meta.content).trim().replace(/\/$/, "");
+    }
     if (window.location.protocol === "http:" || window.location.protocol === "https:") {
         return window.location.origin;
     }
@@ -86,6 +90,32 @@ function registryFetch(path, options) {
     });
 }
 
+function reconcileServerRegistry() {
+    if (!isServerSyncAvailable()) {
+        return Promise.resolve({ ok: false, offline: true, skipped: true });
+    }
+
+    return registryFetch("/api/admin-data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reconcile-registry" })
+    })
+        .then(function(response) {
+            return response.json().then(function(data) {
+                if (!response.ok || !data.ok) {
+                    return {
+                        ok: false,
+                        error: (data && data.error) || "Server registry repair failed."
+                    };
+                }
+                return data;
+            });
+        })
+        .catch(function(err) {
+            return { ok: false, error: err.message || String(err) };
+        });
+}
+
 function bootstrapAdminRegistry() {
     return resolveRegistryApiOrigin()
         .then(function() { return pullAccountsFromServer(); })
@@ -97,19 +127,51 @@ function bootstrapAdminRegistry() {
             }
             return pullResult;
         })
-        .then(function() {
+        .then(function(pullResult) {
+            return reconcileServerRegistry().then(function(serverRepair) {
+                return { pull: pullResult, serverRepair: serverRepair };
+            });
+        })
+        .then(function(bundle) {
             repairAccountsStorage();
             linkAccountPendingDepositsToAdmin();
             linkAccountPendingTransfersToAdmin();
-            syncAdminRegisteredUsers(getAdminData());
+            if (typeof syncOrphanAccountDepositsToAdmin === "function") {
+                return syncOrphanAccountDepositsToAdmin().then(function() {
+                    return bundle;
+                });
+            }
+            return bundle;
+        })
+        .then(function(bundle) {
+            if (typeof linkAllAccountsToAdmin === "function") {
+                linkAllAccountsToAdmin();
+            } else {
+                syncAdminRegisteredUsers(getAdminData());
+            }
+            if (typeof pullAdminFromServer === "function") {
+                return pullAdminFromServer().then(function() {
+                    return bundle;
+                });
+            }
+            return bundle;
+        })
+        .then(function(bundle) {
+            try {
+                window.dispatchEvent(new CustomEvent("globalvest-registry-synced"));
+            } catch (e) { /* ignore */ }
+            const pull = bundle && bundle.pull;
             return {
-                ok: true,
+                ok: !(pull && pull.ok === false),
+                registryError: pull && !pull.ok ? (pull.error || "Could not load accounts.") : null,
+                accountCount: Object.keys(getMergedAccountsRegistry()).length,
+                serverRepair: bundle && bundle.serverRepair,
                 pendingDeposits: getPendingDeposits().length,
                 pendingTransfers: getPendingTransfers().length
             };
         })
         .catch(function(err) {
-            return { ok: false, error: String(err) };
+            return { ok: false, error: String(err), registryError: String(err) };
         });
 }
 
@@ -2256,8 +2318,14 @@ function pullAccountsFromServer() {
 
     return registryFetch("/api/accounts", { cache: "no-store" })
         .then(function(response) {
-            if (!response.ok) throw new Error("Registry unavailable");
-            return response.json();
+            return response.json().then(function(payload) {
+                if (!response.ok) {
+                    const msg = (payload && payload.error) ||
+                        ("Registry unavailable (HTTP " + response.status + ").");
+                    throw new Error(msg);
+                }
+                return payload;
+            });
         })
         .then(function(payload) {
             if (!payload.ok || !payload.accounts) {
@@ -2358,13 +2426,16 @@ function reconcileAccountRegistry(options) {
             }
 
             return importLocalAccountsToServer().then(function(importResult) {
-                return pullAccountsFromServer().then(function(secondPull) {
-                    return importLocalAdminToServer().then(function() {
-                        return {
-                            pull: pullResult,
-                            import: importResult,
-                            secondPull: secondPull
-                        };
+                return reconcileServerRegistry().then(function(serverRepair) {
+                    return pullAccountsFromServer().then(function(secondPull) {
+                        return importLocalAdminToServer().then(function() {
+                            return {
+                                pull: pullResult,
+                                import: importResult,
+                                secondPull: secondPull,
+                                serverRepair: serverRepair
+                            };
+                        });
                     });
                 });
             });
@@ -2375,18 +2446,36 @@ function reconcileAccountRegistry(options) {
                 persistMergedRegistryToLocal();
             }
             linkAccountPendingDepositsToAdmin();
-            const admin = syncAdminRegisteredUsers(getAdminData());
+            if (typeof linkAllAccountsToAdmin === "function") {
+                linkAllAccountsToAdmin();
+            }
+            const admin = getAdminData();
             if (!adminPullOnly) {
                 saveAdminData(admin);
             }
+            if (typeof pullAdminFromServer === "function") {
+                return pullAdminFromServer().then(function() {
+                    result.report = report;
+                    return result;
+                });
+            }
+            result.report = report;
+            return result;
+        })
+        .then(function(result) {
+            const admin = getAdminData();
+            const report = result.report || repairAccountsStorage();
             return {
                 ok: true,
-                localCount: getRegisteredAccountCount(),
+                localCount: Object.keys(getMergedAccountsRegistry()).length,
                 linkedCount: Object.keys(admin.registeredUsers || {}).length,
                 serverCount: result.secondPull && result.secondPull.count != null
                     ? result.secondPull.count
                     : (result.pull && result.pull.count != null ? result.pull.count : null),
                 imported: result.import && result.import.imported != null ? result.import.imported : 0,
+                serverRepaired: result.serverRepair && result.serverRepair.linked != null
+                    ? result.serverRepair.linked
+                    : null,
                 report: report,
                 registryError: result.pull && !result.pull.ok ? result.pull.error : null,
                 pendingDeposits: getPendingDeposits().length
@@ -2513,11 +2602,19 @@ function syncOrphanAccountDepositsToAdmin() {
 
 function refreshUnifiedRegistry(options) {
     options = options || {};
+    let pullAccountsResult = null;
+    let pullAdminResult = null;
 
     return resolveRegistryApiOrigin().then(function() {
         return Promise.all([
-            pullAccountsFromServer(),
-            pullAdminFromServer()
+            pullAccountsFromServer().then(function(r) {
+                pullAccountsResult = r;
+                return r;
+            }),
+            pullAdminFromServer().then(function(r) {
+                pullAdminResult = r;
+                return r;
+            })
         ]);
     }).then(function() {
         linkAccountPendingDepositsToAdmin();
@@ -2528,16 +2625,27 @@ function refreshUnifiedRegistry(options) {
         }
         return { ok: true, synced: 0 };
     }).then(function(repairResult) {
-        syncAdminRegisteredUsers(getAdminData());
+        if (typeof linkAllAccountsToAdmin === "function") {
+            linkAllAccountsToAdmin();
+        } else {
+            syncAdminRegisteredUsers(getAdminData());
+        }
+        const accountCount = Object.keys(getMergedAccountsRegistry()).length;
+        const pullFailed = pullAccountsResult && pullAccountsResult.ok === false;
         return {
-            ok: true,
+            ok: !pullFailed,
             pendingDeposits: getPendingDeposits().length,
             pendingTransfers: getPendingTransfers().length,
-            accountCount: Object.keys(getMergedAccountsRegistry()).length,
+            accountCount: accountCount,
+            localCount: accountCount,
+            linkedCount: Object.keys(getAdminData().registeredUsers || {}).length,
+            registryError: pullFailed
+                ? (pullAccountsResult.error || "Could not load accounts from server.")
+                : null,
             repair: repairResult
         };
     }).catch(function(err) {
-        return { ok: false, error: String(err) };
+        return { ok: false, error: String(err), registryError: String(err) };
     });
 }
 
