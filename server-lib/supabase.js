@@ -10,6 +10,11 @@ const SUPABASE_FETCH_TIMEOUT_MS = 12000;
 
 function normalizeSupabaseErrorMessage(err) {
     const message = err && err.message ? String(err.message) : String(err || "Unknown Supabase error");
+    if (/fetch failed|ENOTFOUND|ECONNREFUSED|getaddrinfo/i.test(message)) {
+        const { friendlyFetchError, parseSupabaseHost } = require("./supabase-ping");
+        const { getSupabaseUrl } = require("./supabase-config");
+        return friendlyFetchError(message, parseSupabaseHost(getSupabaseUrl()));
+    }
     if (message.indexOf("<!DOCTYPE") !== -1 || message.indexOf("<html") !== -1) {
         return "Supabase returned an HTML error page instead of JSON. " +
             "Check SUPABASE_URL in Vercel (must be https://YOUR-PROJECT.supabase.co), " +

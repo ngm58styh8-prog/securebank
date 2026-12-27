@@ -1,6 +1,7 @@
 const { setCors, handleOptions } = require("../server-lib/cors");
 const { getSupabaseEnvChecks, getMissingSupabaseEnv } = require("../server-lib/supabase-config");
 const { getDeliverabilityReport } = require("../server-lib/email-deliverability");
+const { probeSupabaseConnectivity } = require("../server-lib/supabase-ping");
 
 module.exports = async function handler(req, res) {
     if (handleOptions(req, res)) return;
@@ -15,11 +16,14 @@ module.exports = async function handler(req, res) {
     const missing = getMissingSupabaseEnv();
     const report = getDeliverabilityReport();
     const configured = missing.length === 0;
+    const connectivity = configured ? await probeSupabaseConnectivity() : { ok: false, error: "Env not complete." };
+    const online = configured && connectivity.ok;
 
-    res.status(configured ? 200 : 503).json({
-        ok: configured,
+    res.status(online ? 200 : 503).json({
+        ok: online,
         configured: configured,
-        inboxReady: configured && report.inboxReady,
+        supabaseConnectivity: connectivity,
+        inboxReady: online && report.inboxReady,
         checks: checks,
         missing: missing,
         deliverabilityWarnings: report.warnings,
@@ -30,8 +34,10 @@ module.exports = async function handler(req, res) {
         configuredSender: report.configured,
         message: !configured
             ? "Missing or invalid configuration: " + missing.join(", ")
-            : report.warnings.length
-                ? "Email verification works, but sender settings may land in spam: " + report.warnings[0]
-                : "Email verification is configured for inbox delivery."
+            : !connectivity.ok
+                ? connectivity.error
+                : report.warnings.length
+                    ? "Email verification works, but sender settings may land in spam: " + report.warnings[0]
+                    : "Email verification is configured for inbox delivery."
     });
 };

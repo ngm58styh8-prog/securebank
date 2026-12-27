@@ -5,6 +5,7 @@ const {
     loadAllAccounts
 } = require("../server-lib/registry");
 const { getSupabaseEnvChecks } = require("../server-lib/supabase-config");
+const { probeSupabaseConnectivity } = require("../server-lib/supabase-ping");
 
 module.exports = async function handler(req, res) {
     if (handleRegistryOptions(req, res)) return;
@@ -32,20 +33,24 @@ module.exports = async function handler(req, res) {
         }
     }
 
-    const ready = configured && tableReady;
+    const connectivity = configured ? await probeSupabaseConnectivity() : { ok: false };
+    const ready = configured && connectivity.ok && tableReady;
 
     res.status(ready ? 200 : 503).json({
         ok: ready,
         configured: configured,
         tableReady: tableReady,
         tableError: tableError,
+        supabaseConnectivity: connectivity,
         accountCount: accountCount,
         checks: checks,
         message: ready
             ? "Account registry is online (" + accountCount + " user account" +
                 (accountCount === 1 ? "" : "s") + " on server)."
-            : (tableError
-                ? "Supabase registry table missing or unreadable. Run supabase/migrations/002_app_registry.sql."
-                : registryConfigError().error)
+            : !connectivity.ok && connectivity.error
+                ? connectivity.error
+                : tableError
+                    ? "Supabase registry table missing or unreadable. Run supabase/migrations/002_app_registry.sql."
+                    : registryConfigError().error
     });
 };

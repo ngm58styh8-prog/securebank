@@ -51,6 +51,10 @@
         if (!response.ok) {
             data.ok = false;
             data.error = data.error || "Request failed.";
+            if (/fetch failed/i.test(data.error)) {
+                data.error =
+                    "Database connection failed. Unpause your Supabase project and confirm SUPABASE_URL in Vercel is https://YOUR-PROJECT.supabase.co, then redeploy.";
+            }
             if (data.retryAfter) data.retryAfter = data.retryAfter;
         }
 

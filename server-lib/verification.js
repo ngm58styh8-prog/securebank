@@ -1,12 +1,7 @@
 const crypto = require("crypto");
 const { getSupabaseServiceRoleClient } = require("./supabase");
 const { sendVerificationEmail } = require("./resend");
-const {
-    isRegistryConfigured,
-    loadAllAccounts,
-    upsertAccount,
-    linkAccountToAdminRegistry
-} = require("./registry");
+const { normalizeSupabaseErrorMessage } = require("./supabase");
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
@@ -34,7 +29,7 @@ async function getLatestVerification(email) {
         .maybeSingle();
 
     if (error) {
-        throw new Error(error.message);
+        throw new Error(normalizeSupabaseErrorMessage(error));
     }
 
     return data;
@@ -76,7 +71,7 @@ async function createAndSendVerification(email, options) {
         .eq("verified", false);
 
     if (deleteError) {
-        throw new Error(deleteError.message);
+        throw new Error(normalizeSupabaseErrorMessage(deleteError));
     }
 
     const { error: insertError } = await supabase.from("email_verifications").insert({
@@ -87,7 +82,7 @@ async function createAndSendVerification(email, options) {
     });
 
     if (insertError) {
-        throw new Error(insertError.message);
+        throw new Error(normalizeSupabaseErrorMessage(insertError));
     }
 
     await sendVerificationEmail(normalized, code);
@@ -123,7 +118,7 @@ async function verifyEmailCode(email, code) {
         .maybeSingle();
 
     if (error) {
-        throw new Error(error.message);
+        throw new Error(normalizeSupabaseErrorMessage(error));
     }
 
     if (!data) {
@@ -156,6 +151,13 @@ async function verifyEmailCode(email, code) {
 async function markServerAccountEmailVerified(email) {
     const key = normalizeEmail(email);
     if (!key) return;
+
+    const {
+        isRegistryConfigured,
+        loadAllAccounts,
+        upsertAccount,
+        linkAccountToAdminRegistry
+    } = require("./registry");
 
     if (isRegistryConfigured()) {
         try {
