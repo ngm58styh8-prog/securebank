@@ -1,4 +1,5 @@
 const { setCors, handleOptions } = require("../server-lib/cors");
+const { parseApiBody } = require("../server-lib/parse-api-body");
 const { verifyEmailCode } = require("../server-lib/verification");
 
 module.exports = async function handler(req, res) {
@@ -11,9 +12,9 @@ module.exports = async function handler(req, res) {
     }
 
     try {
-        const body = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-        const email = body && body.email;
-        const code = body && body.code;
+        const body = parseApiBody(req);
+        const email = body.email;
+        const code = body.code;
         const result = await verifyEmailCode(email, code);
 
         res.status(result.status).json(result);

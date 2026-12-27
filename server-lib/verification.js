@@ -1,6 +1,12 @@
 const crypto = require("crypto");
 const { getSupabaseServiceRoleClient } = require("./supabase");
 const { sendVerificationEmail } = require("./resend");
+const {
+    isRegistryConfigured,
+    loadAllAccounts,
+    upsertAccount,
+    linkAccountToAdminRegistry
+} = require("./registry");
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
@@ -128,7 +134,8 @@ async function verifyEmailCode(email, code) {
         return { ok: false, status: 400, error: "Verification code has expired. Request a new code." };
     }
 
-    if (data.code !== submitted) {
+    const storedCode = String(data.code || "").trim();
+    if (storedCode !== submitted) {
         return { ok: false, status: 400, error: "Invalid verification code." };
     }
 
@@ -147,6 +154,31 @@ async function verifyEmailCode(email, code) {
 }
 
 async function markServerAccountEmailVerified(email) {
+    const key = normalizeEmail(email);
+    if (!key) return;
+
+    if (isRegistryConfigured()) {
+        try {
+            const accounts = await loadAllAccounts();
+            const account = accounts[key];
+            if (account && typeof account === "object") {
+                account.emailVerified = true;
+                account.emailVerificationCode = null;
+                if (account.profile && typeof account.profile === "object") {
+                    account.profile.verificationStatus = account.profile.verificationStatus || "Pending";
+                }
+                await upsertAccount(key, account, {
+                    eventType: "login",
+                    source: "email-verification"
+                });
+                await linkAccountToAdminRegistry(key, account, { eventType: "login" });
+                return;
+            }
+        } catch (e) {
+            console.warn("[verification] registry emailVerified update failed:", e.message || e);
+        }
+    }
+
     try {
         const fs = require("fs");
         const path = require("path");
@@ -154,10 +186,10 @@ async function markServerAccountEmailVerified(email) {
         if (!fs.existsSync(registryPath)) return;
 
         const accounts = JSON.parse(fs.readFileSync(registryPath, "utf8"));
-        if (!accounts[email] || typeof accounts[email] !== "object") return;
+        if (!accounts[key] || typeof accounts[key] !== "object") return;
 
-        accounts[email].emailVerified = true;
-        accounts[email].emailVerificationCode = null;
+        accounts[key].emailVerified = true;
+        accounts[key].emailVerificationCode = null;
         fs.writeFileSync(registryPath, JSON.stringify(accounts, null, 2));
     } catch (e) {
         /* optional — client also syncs via saveAccount */

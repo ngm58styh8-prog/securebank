@@ -2088,7 +2088,7 @@ function mergeAccountRecords(serverAcct, localAcct) {
 
     merged.password = pickPreferredPassword(localAcct, serverAcct);
     merged.passwordUpdatedAt = pickPreferredPasswordTimestamp(localAcct, serverAcct);
-    merged.emailVerified = localAcct.emailVerified != null ? localAcct.emailVerified : serverAcct.emailVerified;
+    merged.emailVerified = !!(localAcct.emailVerified || serverAcct.emailVerified);
     if (localAcct.withdrawalsFrozen != null) merged.withdrawalsFrozen = localAcct.withdrawalsFrozen;
     else if (serverAcct.withdrawalsFrozen != null) merged.withdrawalsFrozen = serverAcct.withdrawalsFrozen;
     merged.withdrawalsFrozenReason = localAcct.withdrawalsFrozenReason || serverAcct.withdrawalsFrozenReason || "";

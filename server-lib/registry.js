@@ -270,6 +270,11 @@ async function upsertAccount(email, account, options) {
         } else if (existingCash !== null) {
             merged.cash = existingCash;
         }
+
+        merged.emailVerified = !!(
+            account.emailVerified === true ||
+            (existing.account && existing.account.emailVerified === true)
+        );
     }
 
     merged.serverSyncedAt = new Date().toISOString();

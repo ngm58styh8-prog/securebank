@@ -7,10 +7,21 @@
         return "";
     }
 
+    async function verificationApiUrl(path) {
+        if (typeof resolveRegistryApiOrigin === "function") {
+            await resolveRegistryApiOrigin();
+        }
+        if (typeof registryApiUrl === "function") {
+            return registryApiUrl(path);
+        }
+        return apiBase() + path;
+    }
+
     async function postJson(path, payload) {
         let response;
         try {
-            response = await fetch(apiBase() + path, {
+            const url = await verificationApiUrl(path);
+            response = await fetch(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload)
@@ -18,7 +29,7 @@
         } catch (err) {
             return {
                 ok: false,
-                error: "Verification service unavailable. Deploy with Vercel or run: npx vercel dev"
+                error: "Verification service unavailable. Check your connection or run the site on globalvestbank.com / npx vercel dev."
             };
         }
 
@@ -53,6 +64,9 @@
 
         account.emailVerified = true;
         account.emailVerificationCode = null;
+        if (!Array.isArray(account.notifications)) {
+            account.notifications = [];
+        }
         account.notifications.unshift({
             id: Date.now(),
             message: "Email verified — your account is now active",
